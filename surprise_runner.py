@@ -4,12 +4,26 @@ from src.storage_and_indexes import DynamicArray, PostalRecord, ChainedHashTable
 from src.engine import YucatanPostalEngine
 
 
+def _split_pipe(line: str) -> DynamicArray:
+    """Divide una línea por '|' usando exclusivamente DynamicArray (sin list nativa)."""
+    cols = DynamicArray(16)
+    start = 0
+    while True:
+        idx = line.find("|", start)
+        if idx == -1:
+            cols.append(line[start:])
+            break
+        cols.append(line[start:idx])
+        start = idx + 1
+    return cols
+
+
 def load_resilient_catalog(filepath: str, deduplicate: bool = True):
     """
-    Cargador blindado para la Ronda Sorpresa (20 minutos):
-    - Detecta UTF-8 o latin-1 automáticamente.
-    - Filtra valores sucios o líneas rotas sin detenerse.
-    - Elimina duplicados en O(1) usando ChainedHashTable propia.
+    Cargador resiliente para auditoría de catálogos postales externos:
+    - Detecta UTF-8 o latin-1 automáticamente leyendo un bloque de 64 KB.
+    - Filtra valores sucios o líneas rotas sin detenerse y sin usar contenedores nativos.
+    - Elimina duplicados exactos en O(1) usando ChainedHashTable propia.
     """
     records = DynamicArray(16384)
     seen = ChainedHashTable(initial_buckets=16384)
@@ -20,8 +34,7 @@ def load_resilient_catalog(filepath: str, deduplicate: bool = True):
     encoding_used = "utf-8"
     try:
         with open(filepath, "r", encoding="utf-8") as test_f:
-            for _ in range(50):
-                test_f.readline()
+            test_f.read(65536)
     except UnicodeDecodeError:
         encoding_used = "latin-1"
 
@@ -31,13 +44,14 @@ def load_resilient_catalog(filepath: str, deduplicate: bool = True):
             if not line or line.startswith("El Catálogo") or line.startswith("d_codigo|"):
                 continue
 
-            cols = line.split("|")
+            cols = _split_pipe(line)
             if len(cols) < 14:
                 stats_dirty += 1
                 continue
 
             cp = cols[0].strip()
             asenta = cols[1].strip()
+            tipo_asenta = cols[2].strip()
             mnpio = cols[3].strip()
             estado = cols[4].strip()
 
@@ -48,7 +62,7 @@ def load_resilient_catalog(filepath: str, deduplicate: bool = True):
             cp_norm = cp.zfill(5)
 
             if deduplicate:
-                dedup_key = f"{cp_norm}|{normalize_text(asenta)}|{normalize_text(mnpio)}"
+                dedup_key = f"{cp_norm}|{normalize_text(asenta)}|{normalize_text(tipo_asenta)}|{normalize_text(mnpio)}"
                 if len(seen.get(dedup_key)) > 0:
                     stats_duplicates += 1
                     continue
@@ -57,7 +71,7 @@ def load_resilient_catalog(filepath: str, deduplicate: bool = True):
             records.append(PostalRecord(
                 d_codigo=cp_norm,
                 d_asenta=asenta,
-                d_tipo_asenta=cols[2].strip(),
+                d_tipo_asenta=tipo_asenta,
                 d_mnpio=mnpio,
                 d_estado=estado,
                 d_ciudad=cols[5].strip(),
@@ -69,7 +83,7 @@ def load_resilient_catalog(filepath: str, deduplicate: bool = True):
 
 
 def run_surprise_audit(filepath: str):
-    print(f"=== AUDITORÍA DE ARCHIVO SORPRESA: {filepath} ===")
+    print(f"=== AUDITORÍA DE ARCHIVO EXTERNO: {filepath} ===")
     tracemalloc.start()
     t0 = time.perf_counter()
 
